@@ -22,6 +22,8 @@ go build -o /tmp/gsr-twonode ./examples/twonode
 
 配置中的 `battle` 是节点路由名，`echo` 是目标节点内的 Service 名称，两者用途不同。示例把 `battle` 映射到 `127.0.0.1:19091`；跨机器时调用方填写接收端可访问的地址。应用层 `self.Node().OpenCluster("battle")` 取该配置的端口并绑定 `0.0.0.0`，不是只绑定配置中的回环 IP。Cluster 用于可信网络，按部署配置控制访问范围。
 
+当前 Cluster 未实现节点认证，也没有可配置的共享 token 校验；节点路由名不是身份凭证。`OpenCluster` 默认绑定所有 IPv4 网卡，应由防火墙或隔离网络限制访问，不应直接暴露公网。Gate 的安全模式不能为 Cluster 提供认证。
+
 调用节点每轮向 `echo` 发一次 Send 和 Call。查看日志：
 
 ```sh
@@ -74,6 +76,8 @@ fmt.Printf("operation=%d\n", operation)
 ```
 
 参数顺序是节点名、Service 名、CommandID、业务参数。`notifyCommand` 和 `echoCommand` 是双节点示例已有的命令编号。业务通过 `self.Cluster()` 取得来源绑定能力，不手工创建 ClusterClient，不持有 Runtime，也不在 Service 内启动 goroutine。
+
+**调用先后不等于处理完成顺序。** 先 Send 再 Call，不保证前一个 Handler 已执行完成；示例中的 Notify 和 Echo 是独立操作，不是“修改完成后再查询”。混合 Send/Call 或多个并发 Call 不承诺按 wire 顺序执行。后一操作依赖前一操作结果时，前一步也应使用 Call，并在确认成功后再发起下一步；这仍不是跨 Service 事务。具体接纳规则见 [请求路径与背压](../design/CLUSTER.md#3-请求路径与背压)。
 
 ## 3. 参数类型如何变化
 
@@ -239,6 +243,55 @@ meta := map[string]any{"active": true}
 | Send 入队后的网络失败 | 进入调用端基础设施诊断；Send 已返回的 nil 不会变成异步业务回复 |
 
 Cluster 配置 `MaxCallWait` 默认 5 秒，调用方 context 只能缩短。等待期间当前 Service 不处理下一条消息；回复由 Runtime 自动完成，业务不手工 Reply。业务在 B 节点得到的 Core Source 是零，不能用它当跨节点玩家或 Service 身份；需要业务身份时显式携带并校验业务字段。Source 的完整边界见 [API 契约](../API-DESIGN.md)。
+
+### Domain Error：定义、返回与判断
+
+以下片段展示一个房间加入命令。双方共享命令编号与错误 Class/Code；接收端把 `service.join` 绑定到 Dispatcher，按前文方式注册为 `"room"`。片段使用 `context`、`errors`、`time`、`gsr` 和 `runtime` 包，省略重复的 Service 生命周期与 Dispatcher 接线。
+
+```go
+const joinCommand runtime.CommandID = 0x04100309
+
+// ErrRoomFull 是双方共享的错误契约，定义后不要修改其字段。
+var ErrRoomFull = runtime.NewStatusError(
+    runtime.ErrorClassDomain, "room.full", "房间已满",
+)
+
+type roomService struct {
+    dispatcher *gsr.Dispatcher
+    members    uint64
+    capacity   uint64
+}
+
+// join 在房间 Service 的 Handler 中执行，独占修改人数状态。
+func (service *roomService) join(_ gsr.CommandContext) (uint64, error) {
+    if service.members >= service.capacity {
+        return 0, ErrRoomFull
+    }
+    service.members++
+    return service.members, nil
+}
+
+// tryJoin 在调用方当前 Service 回调内调用；false 表示房间已满。
+func tryJoin(self gsr.CommandContext) (bool, error) {
+    wait, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+    defer cancel()
+    _, err := self.Cluster().Call(wait, "battle", "room", joinCommand)
+    switch {
+    case errors.Is(err, ErrRoomFull):
+        return false, nil
+    case err != nil:
+        return false, err
+    default:
+        return true, nil
+    }
+}
+```
+
+构造房间时设置正数 capacity，并将 `joinCommand: service.join` 放入 `gsr.MustDispatcher` 的命令表。该例只展示错误往返，不包含玩家去重或重试协议；Call 超时后可能已经加入，不应直接重试。
+
+远端解码后的错误不是原来的指针，但 `errors.Is(err, ErrRoomFull)` 按 Class + Code 匹配，仍能判断。需要读取状态字段时可用 `errors.As` 提取 `*runtime.StatusError`；不要比较 `err.Error()` 或 Message。Message 必须是可安全传输的文本，不能放入凭据、SQL 或内部堆栈。
+
+Handler 返回普通 `fmt.Errorf("内部原因")` 等未分类错误时，调用方收到安全的 `runtime.ErrHandlerFailed`，原始错误归接收端本地诊断，不透传内部文本。Handler panic 则映射为 `runtime.ErrServicePanicked`，与业务拒绝不同。Send 无法取得这些远端错误；需要分支处理时使用 Call。
 
 ## 7. 验证与限制
 

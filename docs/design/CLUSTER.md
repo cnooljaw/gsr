@@ -8,7 +8,7 @@
 
 - 来源绑定取当前 Service 的 Self，不继承收到消息的 Source，不通过全局变量或 goroutine-local 推断身份。
 - Source 只留在本地等待记录，不进入 wire；远端请求通过 `Runtime.Send/Call` 注入，目标看到 Source 为零。需要业务身份时使用显式参数。
-- 仅出站节点无需本地 NodeID、Runtime 或监听；Open 只表示接收入站调用，不赋予或认证节点身份。
+- 底层 Cluster 的出站组件无需本地 NodeID、Runtime 或监听；普通 GSR 应用仍通过 `gsr.Run` 和当前 Service 的 `self.Cluster()` 发起调用，不在 Go main 中手工创建 Client。Open 只表示接收入站调用，不赋予或认证节点身份。
 - Call 回复沿原连接返回。B 主动调用 A 是另一条业务请求，需 A 监听，并由 B 使用自己的出站连接。
 - 一条入站连接由一个私有 inboundConnection 管理，不按对端地址推断 NodeID，不暴露业务 ConnectionAgent。
 
@@ -41,6 +41,8 @@ NewCluster 只校验并复制配置，不 Dial、不监听、不创建每目标 
 
 构造只做格式校验，不做 DNS 查询或连接探测。两个 NodeID 即使使用相同地址仍是两个路由目标。配置表不证明节点存活、业务就绪或资源所有权。队列条数和帧上限应结合目标数与消息大小调整，默认值不是容量承诺。
 
+应用层 `gsr.ClusterConfig` 可配置上述 Nodes、Codec、MaxCallWait、DialTimeout、WriteTimeout、OutboundQueueCapacity 和 MaxFrame；Logger 由 Run 注入。下面的 ListenConfig 仅供基础设施组装，不能直接放入 `gsr.Config`。
+
 底层 ListenConfig：
 
 ```go
@@ -58,7 +60,9 @@ type ListenConfig struct {
 - Codec、帧上限和写超时复用 ClusterConfig，本地 Call 等待上限由目标 Runtime 控制。
 - 每 Cluster 最多一个监听；成功后重复 Open 报错，不比较配置。失败回滚后允许重试；并发只允许一个打开流程；Quiesce/Close 后不能重新 Open，不支持换绑 Runtime。
 
-应用通过 `self.Node().OpenCluster(name)` 从共同节点表取端口并监听 `0.0.0.0:port`，通过 ClusterListenAddress 观测实际地址。Run 允许表中的端口零用于本机测试，但不会把它加入出站路由。底层 Open 不管理 Runtime 生命周期，也不自动注册、续约或发布 Discovery 地址。
+应用通过 `self.Node().OpenCluster(name)` 从共同节点表取端口并监听 `0.0.0.0:port`，通过 ClusterListenAddress 观测实际地址。该入口使用默认 MaxConnections 和 MaxConcurrentCalls，并由 Node 提供名称解析；当前应用配置不开放这两个监听容量参数或自定义 ResolveService。Run 允许表中的端口零用于本机测试，但不会把它加入出站路由。底层 Open 不管理 Runtime 生命周期，也不自动注册、续约或发布 Discovery 地址。
+
+当前 Cluster 未实现节点认证，也没有可配置的共享 token 校验。节点路由名不是身份凭证；应用监听绑定所有 IPv4 网卡，应由防火墙或隔离网络限制访问，不应直接暴露公网。Gate 的安全模式不适用于 Cluster。
 
 ## 3. 请求路径与背压
 
