@@ -1,6 +1,6 @@
 # GSR API 设计规范
 
-本文定义当前代码的公开行为与 Runtime 边界。已发布基线为 v1.0.4，包含有界 Service 池与发送后关闭能力。版本差异和迁移统一见 [发布说明](releases/v1.0.4.md)，接入顺序见 [文档索引](README.md)。
+本文定义当前代码的公开行为与 Runtime 边界。已发布基线为 v1.0.5，修复消息目录生成器的 proto3 optional 能力声明；有界 Service 池与发送后关闭能力保持不变。版本差异和迁移统一见 [发布说明](releases/v1.0.5.md)，接入顺序见 [文档索引](README.md)。
 
 应用组装通过 self.Node()：RegisterService 发布目标名称，CreateServicePool 创建命名池，OpenCluster 开放共享监听，OpenHTTP 打开节点 HTTP，CreateGate 创建独立 GateService，ClusterListenAddress 观测实际 Cluster 绑定地址。Node 保存节点运行状态，由 Run 管理生命周期，业务借用同一对象的公开能力，不提供 Close、业务通信或内部组件 getter，限当前回调使用。同一 Run 共享唯一 Node，不同 Run 隔离；内部字段和 close 不公开。MainService 可完成组装后退出，原有 owner 继续管理资源。
 
@@ -39,6 +39,7 @@ Gate 负责有界、顺序、失败可观察地收发不透明消息；具体客
 - Gate 管理连接、握手、seq/MAC、容量、出站队列和关闭；不导入 Protobuf，不解释 msg_id、request_id 或 payload。握手是传输认证格式，不属于业务 Protocol。Plain 不具备 MAC 模式的认证保证。
 - `gate.ClientSession` 留在 Gate，只提供 `Send([]byte) error` 和 `Close() error`。Send 在成功接纳时复制快照，之后发送方可以复用缓冲区；nil 与空切片均表示零字节消息，仍收取队列条目开销。成功仅代表本地队列接纳，不保证客户端收到、业务执行或执行一次，不自动重放。
 - Protobuf 的 `protocol` 持有通用 `.proto`、生成类型、目录、生成工具、Envelope 编解码、强类型分发和 Response/Push；写回只依赖现有 `ClientSender` 的 `Send([]byte) error`，不拥有连接，不要求 Close，也不依赖 Gate。Sproto 实现同样只借用字节发送能力，各自定义自己的协议上下文，不统一 Context 或 Schema。
+- 消息目录生成器声明 `FEATURE_PROTO3_OPTIONAL`，接受含 `proto3 optional` 的消息，不改变目录内容或字段编码；字段 presence 仍由各语言 Protobuf 生成代码和运行库处理，不要求业务移除 `optional` 或用零值代替字段省略。
 - `protocol.NewRegistry(businessCatalogs...)` 自动纳入框架通用目录，业务只传自己的生成目录，不重复传入通用目录。通用 ErrorResponse 编号固定为 9001，业务不得覆盖该编号或将通用类型映射到其它编号；所有编号和类型冲突在 Registry 构造时拒绝，不静默覆盖或去重。Dispatcher 不要求业务补接框架的错误回复依赖。
 - Agent 将 Gate 投递的字节交给 `protocol.Dispatcher`，将自身连接写回能力交给 Dispatcher；Protocol 编码完整 Envelope 后发送字节。具体业务 `.proto` 与 Handler 仍属于业务项目，Runtime/Core/Cluster 语义不变。
 - Runtime 的客户端入口只负责能力接纳、字节快照和 Mailbox 投递，不要求 Protobuf 格式；Envelope 是 Protocol 的消息格式，不是 Core 的消息类型或准入条件。

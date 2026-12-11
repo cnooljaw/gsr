@@ -10,6 +10,7 @@ import (
 	"google.golang.org/protobuf/compiler/protogen"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/types/pluginpb"
 )
 
 const catalogImportPath = "github.com/cnooljaw/gsr/protocol/catalog"
@@ -24,6 +25,7 @@ func main() {
 		return nil
 	}}
 	options.Run(func(plugin *protogen.Plugin) error {
+		plugin.SupportedFeatures |= uint64(pluginpb.CodeGeneratorResponse_FEATURE_PROTO3_OPTIONAL)
 		return generate(plugin, modulePath)
 	})
 }
